@@ -1,0 +1,43 @@
+name: Tunepie
+options:
+  bundleIdPrefix: com.tunepie
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.3.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Tunepie:
+    type: application
+    platform: macOS
+    sources:
+      - Sources
+      - Resources
+    info:
+      path: Sources/Info.plist
+      properties:
+        LSUIElement: true
+        CFBundleDisplayName: Tunepie
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        LSApplicationCategoryType: public.app-category.music
+        NSHumanReadableCopyright: "Tunepie. Works with Spotify."
+        TPSpotifyClientID: "$(SPOTIFY_CLIENT_ID)"
+        TPSpotifyRedirectURI: "$(SPOTIFY_REDIRECT_URI)"
+        TPEarlyAccessURL: "https://tunepie.com"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.tunepie.app
+        PRODUCT_NAME: Tunepie
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: NO
+        # Tunepie's own Spotify app (Client ID is public; PKCE needs no secret).
+        SPOTIFY_CLIENT_ID: "5830a65102264decb60246cee78beacf"
+        SPOTIFY_REDIRECT_URI: "tunepie-auth://callback"

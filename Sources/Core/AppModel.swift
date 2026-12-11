@@ -55,6 +55,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var savedIn: Set<String> = []
     /// Playlists still being read for the first time, while the index builds.
     @Published private(set) var indexRemaining = 0
+    /// Genre labels for the song playing now, from its artists.
+    @Published private(set) var genres: [String] = []
+
     /// How well the current song fits each playlist (see `Taste`).
     @Published private(set) var tasteScores: [String: Double] = [:]
     /// How much taste counts against past picks when ranking. Tuned with `--eval-taste`.
@@ -124,6 +127,7 @@ final class AppModel: ObservableObject {
                                          subtitle: "The Tuckaways", artURL: nil, isPlaying: true))
         savedIn = ["demo1", "demo4", PlaylistInfo.likedID]
         tasteScores = ["demo5": 1.3, "demo0": 0.4]
+        genres = ["indie pop", "dream pop", "bedroom pop"]
     }
 
     /// The sign-in predates the Liked Songs permission.
@@ -230,13 +234,14 @@ final class AppModel: ObservableObject {
         indexRemaining = queue.count
         await withTaskGroup(of: (PlaylistInfo, [TrackRef]?).self) { group in
             func launch() {
-                guard !queue.isEmpty else { return }
+                // Stop reading if Spotify asked us to back off.
+                guard !queue.isEmpty, SpotifyAPI.blockedUntil == nil else { return }
                 let playlist = queue.removeFirst()
                 group.addTask { @MainActor in
                     (playlist, try? await self.api.tracks(inPlaylist: playlist.id))
                 }
             }
-            for _ in 0..<3 { launch() }
+            for _ in 0..<2 { launch() }
             var finished = 0
             for await (playlist, tracks) in group {
                 if let tracks {
@@ -253,6 +258,33 @@ final class AppModel: ObservableObject {
         }
         if case .playing(let track) = nowPlaying { updateTaste(for: track) }
         if ProcessInfo.processInfo.arguments.contains("--eval-taste") { runTasteEvaluation() }
+        if ProcessInfo.processInfo.arguments.contains("--probe-genres") { await probeGenres() }
+        if ProcessInfo.processInfo.arguments.contains("--probe-api") {
+            _ = try? await api.me()
+            _ = try? await api.currentlyPlaying()
+            APILog.write("probe done")
+            NSApp.terminate(nil)
+        }
+    }
+
+    /// Genre chips for the header, from MusicBrainz (cached per artist).
+    private func updateGenres(for track: NowPlaying) async {
+        let found = await MusicBrainz.shared.genres(for: track)
+        guard case .playing(let current) = nowPlaying, current.uri == track.uri else { return }
+        genres = found
+    }
+
+    /// `--probe-genres`: genres for the song playing now, written to
+    /// genre-probe.txt in Application Support, then quits.
+    private func probeGenres() async {
+        await refreshNowPlaying()
+        var text = "Nothing playing"
+        if case .playing(let track) = nowPlaying {
+            let found = await MusicBrainz.shared.genres(for: track)
+            text = "\(track.title) — \(track.subtitle)\nISRC: \(track.isrc ?? "none")\nGenres: \(found.joined(separator: ", "))"
+        }
+        try? text.write(to: AppPaths.support.appendingPathComponent("genre-probe.txt"), atomically: true, encoding: .utf8)
+        NSApp.terminate(nil)
     }
 
     private func updateTaste(for track: NowPlaying) {
@@ -268,6 +300,7 @@ final class AppModel: ObservableObject {
 
     private func updateSavedIn(for track: NowPlaying) async {
         updateTaste(for: track)
+        Task { await updateGenres(for: track) }
         var saved = index.playlists(containing: track.uri)
         if savedIn.contains(PlaylistInfo.likedID) { saved.insert(PlaylistInfo.likedID) }
         savedIn = saved
@@ -283,7 +316,7 @@ final class AppModel: ObservableObject {
         if case .playing = nowPlaying {} else { nowPlaying = .loading }
         do {
             if let track = try await api.currentlyPlaying() {
-                if case .playing(let old) = nowPlaying, old.uri != track.uri { savedIn = [] }
+                if case .playing(let old) = nowPlaying, old.uri != track.uri { savedIn = []; genres = [] }
                 nowPlaying = .playing(track)
                 await updateSavedIn(for: track)
             } else {

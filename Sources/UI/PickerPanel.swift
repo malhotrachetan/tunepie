@@ -31,6 +31,12 @@ final class PickerViewModel: ObservableObject {
     @Published var selection = 0
     @Published var status: Status = .idle
     @Published var focusToken = UUID()
+    /// The panel opens under the pointer; only follow hover once it moves.
+    private var mouseAtOpen = NSEvent.mouseLocation
+    var mouseHasMoved: Bool {
+        let now = NSEvent.mouseLocation
+        return abs(now.x - mouseAtOpen.x) + abs(now.y - mouseAtOpen.y) > 2
+    }
 
     let model: AppModel
     var close: () -> Void = {}
@@ -63,6 +69,7 @@ final class PickerViewModel: ObservableObject {
 
     func reset() {
         query = ""
+        mouseAtOpen = NSEvent.mouseLocation
         defaultSelection()
         status = .idle
         focusToken = UUID()
@@ -206,6 +213,9 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     func show() {
         viewModel.reset()
+        if let until = SpotifyAPI.blockedUntil {
+            viewModel.status = .failed(SpotifyError.rateLimited(until: until).localizedDescription)
+        }
         position()
         panel.makeKeyAndOrderFront(nil)
         panel.invalidateShadow()

@@ -30,6 +30,9 @@ struct NowPlaying: Equatable {
     let isPlaying: Bool
     var artistIDs: [String] = []
     var albumID: String?
+    var artistNames: [String] = []
+    /// Industry song code; used to find the song on MusicBrainz.
+    var isrc: String?
 
     var ref: TrackRef { TrackRef(uri: uri, artists: artistIDs, album: albumID) }
 }
@@ -40,6 +43,16 @@ struct NowPlaying: Equatable {
 final class SpotifyAPI {
     private let auth: SpotifyAuth
     private let base = "https://api.spotify.com/v1"
+
+    /// Set when Spotify asks Tunepie to back off for a long time. Kept across
+    /// relaunches, because calling during a block makes Spotify extend it.
+    nonisolated static var blockedUntil: Date? {
+        get {
+            let t = UserDefaults.standard.double(forKey: "spotifyBlockedUntil")
+            return t > Date().timeIntervalSince1970 ? Date(timeIntervalSince1970: t) : nil
+        }
+        set { UserDefaults.standard.set(newValue?.timeIntervalSince1970 ?? 0, forKey: "spotifyBlockedUntil") }
+    }
 
     init(auth: SpotifyAuth) { self.auth = auth }
 
@@ -57,7 +70,11 @@ final class SpotifyAPI {
     func editablePlaylists(userID: String) async throws -> [PlaylistInfo] {
         var result: [PlaylistInfo] = []
         var next: URL? = URL(string: "\(base)/me/playlists?limit=50")
+        var first = true
         while let url = next {
+            // Background reading is paced so it never crowds out adds.
+            if !first { try await Task.sleep(for: .milliseconds(400)) }
+            first = false
             let (data, _) = try await send("GET", url)
             let page = try JSONDecoder().decode(Page.self, from: data)
             for case let p? in page.items where p.owner?.id == userID || p.collaborative == true {
@@ -88,7 +105,9 @@ final class SpotifyAPI {
                           artURL: art.flatMap { URL(string: $0.url) },
                           isPlaying: dto.is_playing ?? false,
                           artistIDs: item.artists?.compactMap(\.id) ?? [],
-                          albumID: item.album?.id)
+                          albumID: item.album?.id,
+                          artistNames: item.artists?.map(\.name) ?? [],
+                          isrc: item.external_ids?.isrc)
     }
 
     /// Adds the song and returns the playlist's new snapshot ID.
@@ -163,8 +182,10 @@ final class SpotifyAPI {
     @discardableResult
     private func send(_ method: String, _ url: URL, body: Data? = nil,
                       retryOn401: Bool = true, rateLimitRetries: Int = 3) async throws -> (Data, Int) {
+        if let until = Self.blockedUntil { throw SpotifyError.rateLimited(until: until) }
         var request = URLRequest(url: url)
         request.httpMethod = method
+        request.timeoutInterval = 15
         request.setValue("Bearer \(try await auth.validAccessToken())", forHTTPHeaderField: "Authorization")
         if let body {
             request.httpBody = body
@@ -175,6 +196,8 @@ final class SpotifyAPI {
         if (200..<300).contains(status) { return (data, status) }
 
         let message = (try? JSONDecoder().decode(APIErrorBody.self, from: data))?.error?.message
+        let retryAfter = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After")
+        APILog.write("\(method) \(url.path) → \(status)\(retryAfter.map { " retry-after \($0)s" } ?? "") \(message ?? "")")
         switch status {
         case 401 where retryOn401:
             auth.invalidateAccessToken()
@@ -191,14 +214,17 @@ final class SpotifyAPI {
                 "Spotify refused this (\(message ?? "forbidden")).")
         case 404 where method == "POST" || method == "DELETE":
             throw SpotifyError.message("That playlist no longer exists or you can't edit it.")
-        case 429 where rateLimitRetries > 0:
-            let header = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After")
-            let wait = min(Double(header ?? "") ?? 2, 30)
-            try await Task.sleep(for: .seconds(wait))
-            return try await send(method, url, body: body, retryOn401: retryOn401,
-                                  rateLimitRetries: rateLimitRetries - 1)
         case 429:
-            throw SpotifyError.message("Spotify is rate-limiting Tunepie. Wait a moment and try again.")
+            // Short waits: retry quietly. Long waits: stop all calls until then.
+            let wait = Double(retryAfter ?? "") ?? 5
+            if wait <= 10, rateLimitRetries > 0 {
+                try await Task.sleep(for: .seconds(wait))
+                return try await send(method, url, body: body, retryOn401: retryOn401,
+                                      rateLimitRetries: rateLimitRetries - 1)
+            }
+            let until = Date().addingTimeInterval(max(wait, 30))
+            Self.blockedUntil = until
+            throw SpotifyError.rateLimited(until: until)
         default:
             throw SpotifyError.message("Spotify error \(status)\(message.map { ": \($0)" } ?? "").")
         }
@@ -238,6 +264,7 @@ final class SpotifyAPI {
         let items: [PlaylistDTO?]
         let next: String?
     }
+    private struct ExternalIDs: Decodable { let isrc: String? }
     private struct NameDTO: Decodable { let name: String; let id: String? }
     private struct AlbumDTO: Decodable { let images: [ImageDTO]?; let id: String? }
     private struct ItemDTO: Decodable {
@@ -245,11 +272,33 @@ final class SpotifyAPI {
         let name: String
         let artists: [NameDTO]?
         let album: AlbumDTO?
+        let external_ids: ExternalIDs?
         let show: NameDTO?
         let images: [ImageDTO]?
     }
     private struct CurrentlyPlaying: Decodable {
         let is_playing: Bool?
         let item: ItemDTO?
+    }
+}
+
+
+/// Small log of failed Spotify calls, in Application Support/api.log.
+/// Only status codes and endpoint paths; no tokens or song data.
+enum APILog {
+    private static let url = AppPaths.support.appendingPathComponent("api.log")
+
+    static func write(_ line: String) {
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let data = Data("\(stamp) \(line)\n".utf8)
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           (attrs[.size] as? Int ?? 0) > 200_000 {
+            try? FileManager.default.removeItem(at: url)
+        }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile(); handle.write(data); try? handle.close()
+        } else {
+            try? data.write(to: url)
+        }
     }
 }

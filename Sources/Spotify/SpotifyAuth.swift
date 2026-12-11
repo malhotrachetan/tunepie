@@ -10,6 +10,8 @@ enum SpotifyError: LocalizedError {
     case notRegistered
     /// The sign-in predates a permission Tunepie now asks for.
     case missingPermission
+    /// Spotify sent a long Retry-After; every call is held until then.
+    case rateLimited(until: Date)
 
     var errorDescription: String? {
         switch self {
@@ -17,6 +19,10 @@ enum SpotifyError: LocalizedError {
         case .notConnected: return "Tunepie isn't connected to Spotify yet."
         case .notRegistered: return "This Spotify account isn't on Tunepie's early-access list yet."
         case .missingPermission: return "Sign in again to let Tunepie use your Liked Songs."
+        case .rateLimited(let until):
+            let time = until.formatted(date: Calendar.current.isDateInToday(until) ? .omitted : .abbreviated,
+                                       time: .shortened)
+            return "Spotify has paused Tunepie for too many requests. Try again after \(time)."
         }
     }
 }

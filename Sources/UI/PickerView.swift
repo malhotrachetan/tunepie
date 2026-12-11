@@ -61,7 +61,7 @@ struct PickerView: View {
                                             needsReauth: playlist.isLiked && model.needsReauth)
                                     .id(rowID(section.id, playlist.id))
                                     .onTapGesture { vm.toggle(playlist, keepOpen: false) }
-                                    .onHover { if $0 { vm.selection = index } }
+                                    .onHover { if $0, vm.mouseHasMoved { vm.selection = index } }
                             }
                         }
                         if sections.count == 1, sections[0].title == nil, model.indexRemaining > 0,
@@ -112,7 +112,13 @@ struct PickerView: View {
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                    if !model.genres.isEmpty {
+                        GenreChips(genres: model.genres)
+                            .padding(.top, 3)
+                            .transition(.opacity.combined(with: .offset(y: 3)))
+                    }
                 }
+                .animation(.easeOut(duration: 0.25), value: model.genres)
                 Spacer(minLength: 0)
                 if !track.isPlaying {
                     Text("Paused")
@@ -216,6 +222,25 @@ struct PickerView: View {
     }
 }
 
+/// Small genre labels under the artist, e.g. "dream pop · shoegaze".
+private struct GenreChips: View {
+    let genres: [String]
+
+    var body: some View {
+        HStack(spacing: 5) {
+            ForEach(genres, id: \.self) { genre in
+                Text(genre)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(.quaternary))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
 private struct SectionHeader: View {
     let title: String
     let detail: String?
@@ -271,8 +296,8 @@ private struct PlaylistRow: View {
                     .font(.system(size: 11, weight: .semibold))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Capsule().fill(selected ? Color.white.opacity(0.22) : Brand.blue.opacity(0.14)))
-                    .foregroundStyle(selected ? Color.white : Brand.blue)
+                    .background(Capsule().fill(selected ? Color.white.opacity(0.22) : Brand.blue))
+                    .foregroundStyle(Color.white)
             }
             TickCircle(saved: saved, selected: selected)
         }
